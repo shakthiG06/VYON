@@ -9,8 +9,17 @@ from portal import draw_portal
 from invisibility import InvisibilityEffect
 
 
+# --------------------------------------------------
+# PROJECT PATHS
+# --------------------------------------------------
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 MODEL_PATH = BASE_DIR / "assets" / "hand_landmarker.task"
+
+
+# --------------------------------------------------
+# HAND CONNECTIONS
+# --------------------------------------------------
 
 CONNECTIONS = [
     (0, 1), (1, 2), (2, 3), (3, 4),
@@ -22,37 +31,89 @@ CONNECTIONS = [
 ]
 
 
-def draw_hand(frame, landmarks):
-    height, width, _ = frame.shape
+# --------------------------------------------------
+# GET HAND POSITION AND PORTAL SIZE
+# --------------------------------------------------
+
+def get_hand_data(frame, landmarks):
+
+    height, width = frame.shape[:2]
+
     points = []
 
     for landmark in landmarks:
+
         x = int(landmark.x * width)
         y = int(landmark.y * height)
+
         points.append((x, y))
 
+    # Calculate palm center
+    palm_points = [
+        points[i] for i in [0, 5, 9, 13, 17]
+    ]
+
+    center_x = int(
+        sum(point[0] for point in palm_points) / len(palm_points)
+    )
+
+    center_y = int(
+        sum(point[1] for point in palm_points) / len(palm_points)
+    )
+
+    # Calculate portal radius
+    hand_width = math.dist(
+        points[5],
+        points[17]
+    )
+
+    radius = max(
+        60,
+        int(hand_width * 1.5)
+    )
+
+    return (center_x, center_y), radius, points
+
+
+# --------------------------------------------------
+# OPTIONAL HAND LANDMARK DISPLAY
+# --------------------------------------------------
+
+def draw_hand_landmarks(frame, points):
+
     for start, end in CONNECTIONS:
-        cv2.line(frame, points[start], points[end], (255, 255, 255), 2)
+
+        cv2.line(
+            frame,
+            points[start],
+            points[end],
+            (255, 255, 255),
+            2
+        )
 
     for point in points:
-        cv2.circle(frame, point, 4, (0, 255, 0), -1)
 
-    palm_points = [points[i] for i in [0, 5, 9, 13, 17]]
+        cv2.circle(
+            frame,
+            point,
+            4,
+            (0, 255, 0),
+            -1
+        )
 
-    center_x = int(sum(p[0] for p in palm_points) / len(palm_points))
-    center_y = int(sum(p[1] for p in palm_points) / len(palm_points))
 
-    radius = max(35, int(math.dist(points[5], points[17]) * 0.9))
-
-    return (center_x, center_y), radius
-
+# --------------------------------------------------
+# MAIN HAND TRACKING FUNCTION
+# --------------------------------------------------
 
 def start_hand_tracking():
 
     if not MODEL_PATH.exists():
+
         print(f"Model not found: {MODEL_PATH}")
         return
 
+    # MediaPipe model
     base_options = mp.tasks.BaseOptions(
         model_asset_path=str(MODEL_PATH)
     )
@@ -66,122 +127,226 @@ def start_hand_tracking():
         min_tracking_confidence=0.7
     )
 
+    # Invisibility effect
     effect = InvisibilityEffect()
 
+    # Webcam
     cap = cv2.VideoCapture(0)
 
     if not cap.isOpened():
+
         print("Cannot open webcam")
         return
 
     start_time = time.perf_counter()
     background_captured = False
 
-    print("VYON started!")
-    print("Press B to capture background")
-    print("Press R to reset background")
-    print("Press Q to quit")
+    print("\n========== VYON STARTED ==========")
+    print("B - Capture clean room background")
+    print("R - Reset background")
+    print("L - Toggle hand landmarks")
+    print("Q - Quit")
+    print("==================================\n")
 
-    with mp.tasks.vision.HandLandmarker.create_from_options(options) as detector:
+    show_landmarks = False
 
-        while cap.isOpened():
+    try:
 
-            success, frame = cap.read()
+        with mp.tasks.vision.HandLandmarker.create_from_options(
+            options
+        ) as detector:
 
-            if not success:
-                print("Camera frame unavailable")
-                break
+            while cap.isOpened():
 
-            frame = cv2.flip(frame, 1)
+                success, frame = cap.read()
 
-            elapsed = time.perf_counter() - start_time
+                if not success:
 
-            rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                    print("Camera frame unavailable")
+                    break
 
-            mp_image = mp.Image(
-                image_format=mp.ImageFormat.SRGB,
-                data=rgb_frame
-            )
+                # Mirror webcam
+                frame = cv2.flip(frame, 1)
 
-            timestamp_ms = int(elapsed * 1000)
+                elapsed = time.perf_counter() - start_time
 
-            result = detector.detect_for_video(mp_image, timestamp_ms)
-
-            portals = []
-
-            if result.hand_landmarks:
-                for hand_index, hand_landmarks in enumerate(result.hand_landmarks):
-
-                    center, radius = draw_hand(frame, hand_landmarks)
-                    portals.append((center, radius, hand_index))
-
-            # Apply invisibility inside each portal
-            if background_captured:
-                for center, radius, hand_index in portals:
-                    effect_frame = effect.apply_invisibility(
-                        frame, center, radius
-                    )
-                    frame = effect_frame
-
-            # Draw portals after background replacement
-            for center, radius, hand_index in portals:
-                draw_portal(
+                # Convert BGR to RGB
+                rgb_frame = cv2.cvtColor(
                     frame,
-                    center,
-                    radius,
-                    elapsed,
-                    hand_index
+                    cv2.COLOR_BGR2RGB
                 )
 
-            status = (
-                "BACKGROUND: READY"
-                if background_captured
-                else "PRESS B TO CAPTURE BACKGROUND"
-            )
+                mp_image = mp.Image(
+                    image_format=mp.ImageFormat.SRGB,
+                    data=rgb_frame
+                )
 
-            cv2.putText(
-                frame,
-                status,
-                (15, 30),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.6,
-                (0, 255, 255),
-                2
-            )
+                timestamp_ms = int(elapsed * 1000)
 
-            cv2.putText(
-                frame,
-                f"PORTALS ACTIVE: {len(portals)}",
-                (15, 60),
-                cv2.FONT_HERSHEY_SIMPLEX,
-                0.6,
-                (0, 255, 255),
-                2
-            )
+                # Detect hands
+                result = detector.detect_for_video(
+                    mp_image,
+                    timestamp_ms
+                )
 
-            cv2.imshow("VYON - Invisibility Portal", frame)
+                # Store detected portals
+                portals = []
 
-            key = cv2.waitKey(1) & 0xFF
+                if result.hand_landmarks:
 
-            if key == ord('b'):
-                ret, clean_frame = cap.read()
+                    for hand_index, hand_landmarks in enumerate(
+                        result.hand_landmarks
+                    ):
 
-                if ret:
-                    clean_frame = cv2.flip(clean_frame, 1)
-                    effect.capture_background(clean_frame)
+                        center, radius, points = get_hand_data(
+                            frame,
+                            hand_landmarks
+                        )
+
+                        portals.append(
+                            (center, radius, hand_index, points)
+                        )
+
+                # ------------------------------------------
+                # APPLY INVISIBILITY BETWEEN BOTH PORTALS
+                # ------------------------------------------
+
+                if background_captured and len(portals) == 2:
+
+                    frame = effect.apply_invisibility(
+                        frame,
+                        portals
+                    )
+
+                # ------------------------------------------
+                # DRAW PORTALS AFTER BACKGROUND REPLACEMENT
+                # ------------------------------------------
+
+                for center, radius, hand_index, points in portals:
+
+                    draw_portal(
+                        frame,
+                        center,
+                        radius,
+                        elapsed,
+                        hand_index
+                    )
+
+                    if show_landmarks:
+
+                        draw_hand_landmarks(
+                            frame,
+                            points
+                        )
+
+                # ------------------------------------------
+                # STATUS DISPLAY
+                # ------------------------------------------
+
+                if background_captured:
+
+                    status = "BACKGROUND: READY"
+
+                else:
+
+                    status = "PRESS B TO CAPTURE BACKGROUND"
+
+                cv2.putText(
+                    frame,
+                    status,
+                    (15, 30),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.6,
+                    (0, 255, 255),
+                    2
+                )
+
+                cv2.putText(
+                    frame,
+                    f"PORTALS ACTIVE: {len(portals)}",
+                    (15, 60),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.6,
+                    (0, 255, 255),
+                    2
+                )
+
+                if len(portals) == 2 and background_captured:
+
+                    cv2.putText(
+                        frame,
+                        "INVISIBILITY FIELD ACTIVE",
+                        (15, 90),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.6,
+                        (0, 255, 0),
+                        2
+                    )
+
+                elif len(portals) < 2:
+
+                    cv2.putText(
+                        frame,
+                        "SHOW BOTH HANDS",
+                        (15, 90),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.6,
+                        (0, 165, 255),
+                        2
+                    )
+
+                cv2.imshow(
+                    "VYON - Invisibility Portal",
+                    frame
+                )
+
+                # ------------------------------------------
+                # KEYBOARD CONTROLS
+                # ------------------------------------------
+
+                key = cv2.waitKey(1) & 0xFF
+
+                # Capture current clean background
+                if key == ord('b'):
+
+                    print(
+                        "Capturing background from current camera frame..."
+                    )
+
+                    effect.capture_background(
+                        frame.copy()
+                    )
+
                     background_captured = True
 
-            elif key == ord('r'):
-                effect.background = None
-                background_captured = False
-                print("Background reset. Press B to capture again.")
+                # Reset background
+                elif key == ord('r'):
 
-            elif key == ord('q'):
-                break
+                    effect.reset_background()
+                    background_captured = False
 
-    cap.release()
-    cv2.destroyAllWindows()
+                # Toggle hand landmarks
+                elif key == ord('l'):
 
+                    show_landmarks = not show_landmarks
+
+                # Quit
+                elif key == ord('q'):
+
+                    break
+
+    finally:
+
+        cap.release()
+        cv2.destroyAllWindows()
+
+        print("VYON stopped.")
+
+
+# --------------------------------------------------
+# RUN PROJECT
+# --------------------------------------------------
 
 if __name__ == "__main__":
+
     start_hand_tracking()
