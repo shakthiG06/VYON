@@ -2,7 +2,12 @@
 import cv2
 import mediapipe as mp
 import time
+import math
 from pathlib import Path
+
+from portal import draw_portal
+
+
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -19,12 +24,13 @@ CONNECTIONS = [
     (0, 17)
 ]
 
-# VYON CYAN COLORS (BGR)
+
+
+
 CYAN = (255, 255, 0)
 WHITE = (255, 255, 255)
 GREEN = (0, 255, 0)
 RED = (0, 0, 255)
-
 
 
 
@@ -33,7 +39,6 @@ def draw_hand(frame, hand, hand_index):
     height, width, _ = frame.shape
     points = []
 
-    # Convert normalized landmarks to pixels
     for landmark in hand:
 
         x = int(landmark.x * width)
@@ -44,7 +49,7 @@ def draw_hand(frame, hand, hand_index):
 
         points.append((x, y))
 
-    # Draw hand skeleton
+    # Draw skeleton
     for start, end in CONNECTIONS:
 
         cv2.line(
@@ -56,7 +61,7 @@ def draw_hand(frame, hand, hand_index):
             cv2.LINE_AA
         )
 
-    # Draw landmark points
+    # Draw landmarks
     for point in points:
 
         cv2.circle(
@@ -77,7 +82,7 @@ def draw_hand(frame, hand, hand_index):
             cv2.LINE_AA
         )
 
-    # Display hand number near wrist
+    # Hand label
     wrist_x, wrist_y = points[0]
 
     cv2.putText(
@@ -98,11 +103,10 @@ def draw_hand(frame, hand, hand_index):
 
 def start_hand_tracking():
 
-    # Check model
     if not MODEL_PATH.exists():
 
         print("ERROR: Hand tracking model not found!")
-        print("Expected location:", MODEL_PATH)
+        print("Expected:", MODEL_PATH)
         return
 
     # MediaPipe components
@@ -143,10 +147,10 @@ def start_hand_tracking():
         return
 
     print("--------------------------------")
-    print("       VYON HAND TRACKING")
+    print("       VYON PORTAL SYSTEM")
     print("--------------------------------")
-    print("Webcam started successfully!")
-    print("Maximum hands: 2")
+    print("Webcam started!")
+    print("Two-hand portal tracking enabled.")
     print("Press Q to quit.")
     print("--------------------------------")
 
@@ -157,34 +161,34 @@ def start_hand_tracking():
         ) as landmarker:
 
             start_time = time.perf_counter()
+            portal_start_time = time.perf_counter()
+
             previous_timestamp = -1
 
             while True:
 
-                # Capture webcam frame
                 success, frame = cap.read()
 
                 if not success:
 
-                    print("Unable to capture webcam frame.")
+                    print("Unable to capture frame.")
                     break
 
-                # Mirror webcam
+                # Mirror camera
                 frame = cv2.flip(frame, 1)
 
-                # Convert BGR to RGB
+                # Convert to RGB
                 rgb_frame = cv2.cvtColor(
                     frame,
                     cv2.COLOR_BGR2RGB
                 )
 
-                # Create MediaPipe image
                 mp_image = mp.Image(
                     image_format=mp.ImageFormat.SRGB,
                     data=rgb_frame
                 )
 
-                # Generate increasing timestamp
+                # Timestamp
                 timestamp_ms = max(
                     int(
                         (time.perf_counter() - start_time) * 1000
@@ -200,9 +204,13 @@ def start_hand_tracking():
                     timestamp_ms
                 )
 
-                
-
                 hand_count = len(results.hand_landmarks)
+
+                elapsed = (
+                    time.perf_counter() - portal_start_time
+                )
+
+                
 
                 if hand_count > 0:
 
@@ -210,14 +218,51 @@ def start_hand_tracking():
                         results.hand_landmarks
                     ):
 
-                        # Draw individual hand
-                        draw_hand(
+                        # Draw hand skeleton
+                        points = draw_hand(
                             frame,
                             hand,
                             hand_index
                         )
 
-                    status = f"HANDS DETECTED: {hand_count}"
+                        # Calculate palm center
+                        palm_points = [
+                            points[0],
+                            points[5],
+                            points[9],
+                            points[13],
+                            points[17]
+                        ]
+
+                        center_x = sum(
+                            p[0] for p in palm_points
+                        ) // len(palm_points)
+
+                        center_y = sum(
+                            p[1] for p in palm_points
+                        ) // len(palm_points)
+
+                        # Calculate portal radius
+                        palm_width = math.dist(
+                            points[5],
+                            points[17]
+                        )
+
+                        portal_radius = max(
+                            35,
+                            int(palm_width * 0.9)
+                        )
+
+                        # Draw cyan portal
+                        draw_portal(
+                            frame,
+                            (center_x, center_y),
+                            portal_radius,
+                            elapsed,
+                            hand_index
+                        )
+
+                    status = f"PORTALS ACTIVE: {hand_count}"
 
                     status_color = GREEN
 
@@ -227,7 +272,7 @@ def start_hand_tracking():
 
                     status_color = RED
 
-                
+               
 
                 cv2.putText(
                     frame,
@@ -242,7 +287,7 @@ def start_hand_tracking():
 
                 cv2.putText(
                     frame,
-                    "VYON | DUAL HAND TRACKING",
+                    "VYON | DUAL CYAN PORTALS",
                     (20, frame.shape[0] - 20),
                     cv2.FONT_HERSHEY_SIMPLEX,
                     0.55,
@@ -251,27 +296,24 @@ def start_hand_tracking():
                     cv2.LINE_AA
                 )
 
-                # Display output
                 cv2.imshow(
-                    "VYON - Dual Hand Tracking",
+                    "VYON - Dual Portal System",
                     frame
                 )
 
-                # Quit with Q
                 if cv2.waitKey(1) & 0xFF == ord("q"):
                     break
 
     except Exception as error:
 
-        print("Hand tracking error:", error)
+        print("VYON Error:", error)
 
     finally:
 
         cap.release()
         cv2.destroyAllWindows()
 
-        print("VYON Hand Tracking Stopped.")
-
+        print("VYON stopped successfully.")
 
 
 
