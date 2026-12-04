@@ -1,104 +1,86 @@
 
 import cv2
 import numpy as np
-import time
 
 
-def start_invisibility():
+class InvisibilityEffect:
 
-    cap = cv2.VideoCapture(0)
+    def __init__(self):
+        self.background = None
 
-    if not cap.isOpened():
-        print("Webcam not detected!")
-        return
+    def capture_background(self, frame):
+        self.background = frame.copy()
+        print("Background captured successfully!")
 
-    print("VYON: Keep the room empty for background capture.")
-    print("Capturing background in 3 seconds...")
+    def reset_background(self):
+        self.background = None
+        print("Background reset!")
 
-    time.sleep(3)
+    def apply_invisibility(self, frame, center, radius, hand_points=None):
 
-    background = None
+        if self.background is None:
+            return frame
 
-    # Capture background
-    for _ in range(60):
-        success, frame = cap.read()
+        height, width = frame.shape[:2]
 
-        if success:
-            frame = cv2.flip(frame, 1)
-            background = frame.copy()
+        background = self.background
 
-    if background is None:
-        print("Background capture failed!")
-        cap.release()
-        return
+        if background.shape != frame.shape:
+            background = cv2.resize(background, (width, height))
 
-    print("Background captured!")
-    print("Wear a RED cloth to test invisibility.")
-    print("Press Q to quit.")
+        # Create the circular portal mask
+        portal_mask = np.zeros((height, width), dtype=np.uint8)
 
-    while True:
-
-        success, frame = cap.read()
-
-        if not success:
-            break
-
-        frame = cv2.flip(frame, 1)
-
-        # Convert frame to HSV
-        hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
-
-        # Detect red colour
-        lower_red1 = np.array([0, 100, 70])
-        upper_red1 = np.array([10, 255, 255])
-
-        lower_red2 = np.array([170, 100, 70])
-        upper_red2 = np.array([180, 255, 255])
-
-        mask1 = cv2.inRange(hsv, lower_red1, upper_red1)
-        mask2 = cv2.inRange(hsv, lower_red2, upper_red2)
-
-        mask = mask1 + mask2
-
-        # Remove noise
-        kernel = np.ones((5, 5), np.uint8)
-
-        mask = cv2.morphologyEx(
-            mask, cv2.MORPH_OPEN, kernel
+        cv2.circle(
+            portal_mask,
+            center,
+            radius,
+            255,
+            -1
         )
 
-        mask = cv2.morphologyEx(
-            mask, cv2.MORPH_DILATE, kernel
+        # Create a mask around the detected hand
+        hand_mask = np.zeros((height, width), dtype=np.uint8)
+
+        if hand_points is not None and len(hand_points) >= 3:
+
+            points = np.array(hand_points, dtype=np.int32)
+
+            hull = cv2.convexHull(points)
+
+            cv2.fillConvexPoly(hand_mask, hull, 255)
+
+            # Expand the protected area slightly around the hand
+            kernel = np.ones((31, 31), dtype=np.uint8)
+
+            hand_mask = cv2.dilate(
+                hand_mask,
+                kernel,
+                iterations=1
+            )
+
+        # Remove the hand area from the invisibility mask
+        invisibility_mask = cv2.bitwise_and(
+            portal_mask,
+            cv2.bitwise_not(hand_mask)
         )
 
-        # Smooth the mask
-        mask = cv2.GaussianBlur(mask, (7, 7), 0)
-
-        # Create inverse mask
-        inverse_mask = 255 - mask
-
-        # Extract background and foreground
-        background_part = cv2.bitwise_and(
-            background, background, mask=mask
+        # Smooth portal edges
+        invisibility_mask = cv2.GaussianBlur(
+            invisibility_mask,
+            (21, 21),
+            0
         )
 
-        foreground_part = cv2.bitwise_and(
-            frame, frame, mask=inverse_mask
+        # Protect the hand again after smoothing
+        invisibility_mask[hand_mask > 0] = 0
+
+        alpha = invisibility_mask.astype(np.float32) / 255.0
+        alpha = alpha[:, :, np.newaxis]
+
+        result = (
+            frame.astype(np.float32) * (1 - alpha)
+            + background.astype(np.float32) * alpha
         )
 
-        # Combine both images
-        result = cv2.add(
-            background_part, foreground_part
-        )
-
-        cv2.imshow("VYON - Invisibility Effect", result)
-
-        if cv2.waitKey(1) & 0xFF == ord("q"):
-            break
-
-    cap.release()
-    cv2.destroyAllWindows()
-
-
-if __name__ == "__main__":
-    start_invisibility()
+        return np.clip(result, 0, 255).astype(np.uint8)

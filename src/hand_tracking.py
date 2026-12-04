@@ -6,14 +6,11 @@ import math
 from pathlib import Path
 
 from portal import draw_portal
-
-
+from invisibility import InvisibilityEffect
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 MODEL_PATH = BASE_DIR / "assets" / "hand_landmarker.task"
-
-
 
 CONNECTIONS = [
     (0, 1), (1, 2), (2, 3), (3, 4),
@@ -25,298 +22,166 @@ CONNECTIONS = [
 ]
 
 
-
-
-CYAN = (255, 255, 0)
-WHITE = (255, 255, 255)
-GREEN = (0, 255, 0)
-RED = (0, 0, 255)
-
-
-
-def draw_hand(frame, hand, hand_index):
-
+def draw_hand(frame, landmarks):
     height, width, _ = frame.shape
     points = []
 
-    for landmark in hand:
-
+    for landmark in landmarks:
         x = int(landmark.x * width)
         y = int(landmark.y * height)
-
-        x = max(0, min(x, width - 1))
-        y = max(0, min(y, height - 1))
-
         points.append((x, y))
 
-    # Draw skeleton
     for start, end in CONNECTIONS:
+        cv2.line(frame, points[start], points[end], (255, 255, 255), 2)
 
-        cv2.line(
-            frame,
-            points[start],
-            points[end],
-            CYAN,
-            2,
-            cv2.LINE_AA
-        )
-
-    # Draw landmarks
     for point in points:
+        cv2.circle(frame, point, 4, (0, 255, 0), -1)
 
-        cv2.circle(
-            frame,
-            point,
-            4,
-            WHITE,
-            -1,
-            cv2.LINE_AA
-        )
+    palm_points = [points[i] for i in [0, 5, 9, 13, 17]]
 
-        cv2.circle(
-            frame,
-            point,
-            6,
-            CYAN,
-            1,
-            cv2.LINE_AA
-        )
+    center_x = int(sum(p[0] for p in palm_points) / len(palm_points))
+    center_y = int(sum(p[1] for p in palm_points) / len(palm_points))
 
-    # Hand label
-    wrist_x, wrist_y = points[0]
+    radius = max(35, int(math.dist(points[5], points[17]) * 0.9))
 
-    cv2.putText(
-        frame,
-        f"HAND {hand_index + 1}",
-        (wrist_x, max(25, wrist_y - 20)),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.7,
-        CYAN,
-        2,
-        cv2.LINE_AA
-    )
-
-    return points
-
-
+    return (center_x, center_y), radius
 
 
 def start_hand_tracking():
 
     if not MODEL_PATH.exists():
-
-        print("ERROR: Hand tracking model not found!")
-        print("Expected:", MODEL_PATH)
+        print(f"Model not found: {MODEL_PATH}")
         return
 
-    # MediaPipe components
-    BaseOptions = mp.tasks.BaseOptions
-
-    HandLandmarker = mp.tasks.vision.HandLandmarker
-
-    HandLandmarkerOptions = (
-        mp.tasks.vision.HandLandmarkerOptions
+    base_options = mp.tasks.BaseOptions(
+        model_asset_path=str(MODEL_PATH)
     )
 
-    RunningMode = mp.tasks.vision.RunningMode
-
-    # Configure detector
-    options = HandLandmarkerOptions(
-
-        base_options=BaseOptions(
-            model_asset_path=str(MODEL_PATH)
-        ),
-
-        running_mode=RunningMode.VIDEO,
-
+    options = mp.tasks.vision.HandLandmarkerOptions(
+        base_options=base_options,
+        running_mode=mp.tasks.vision.RunningMode.VIDEO,
         num_hands=2,
-
         min_hand_detection_confidence=0.7,
-
         min_hand_presence_confidence=0.7,
-
         min_tracking_confidence=0.7
     )
 
-    # Start webcam
+    effect = InvisibilityEffect()
+
     cap = cv2.VideoCapture(0)
 
     if not cap.isOpened():
-
-        print("ERROR: Webcam not detected!")
+        print("Cannot open webcam")
         return
 
-    print("--------------------------------")
-    print("       VYON PORTAL SYSTEM")
-    print("--------------------------------")
-    print("Webcam started!")
-    print("Two-hand portal tracking enabled.")
-    print("Press Q to quit.")
-    print("--------------------------------")
+    start_time = time.perf_counter()
+    background_captured = False
 
-    try:
+    print("VYON started!")
+    print("Press B to capture background")
+    print("Press R to reset background")
+    print("Press Q to quit")
 
-        with HandLandmarker.create_from_options(
-            options
-        ) as landmarker:
+    with mp.tasks.vision.HandLandmarker.create_from_options(options) as detector:
 
-            start_time = time.perf_counter()
-            portal_start_time = time.perf_counter()
+        while cap.isOpened():
 
-            previous_timestamp = -1
+            success, frame = cap.read()
 
-            while True:
+            if not success:
+                print("Camera frame unavailable")
+                break
 
-                success, frame = cap.read()
+            frame = cv2.flip(frame, 1)
 
-                if not success:
+            elapsed = time.perf_counter() - start_time
 
-                    print("Unable to capture frame.")
-                    break
+            rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
 
-                # Mirror camera
-                frame = cv2.flip(frame, 1)
+            mp_image = mp.Image(
+                image_format=mp.ImageFormat.SRGB,
+                data=rgb_frame
+            )
 
-                # Convert to RGB
-                rgb_frame = cv2.cvtColor(
+            timestamp_ms = int(elapsed * 1000)
+
+            result = detector.detect_for_video(mp_image, timestamp_ms)
+
+            portals = []
+
+            if result.hand_landmarks:
+                for hand_index, hand_landmarks in enumerate(result.hand_landmarks):
+
+                    center, radius = draw_hand(frame, hand_landmarks)
+                    portals.append((center, radius, hand_index))
+
+            # Apply invisibility inside each portal
+            if background_captured:
+                for center, radius, hand_index in portals:
+                    effect_frame = effect.apply_invisibility(
+                        frame, center, radius
+                    )
+                    frame = effect_frame
+
+            # Draw portals after background replacement
+            for center, radius, hand_index in portals:
+                draw_portal(
                     frame,
-                    cv2.COLOR_BGR2RGB
+                    center,
+                    radius,
+                    elapsed,
+                    hand_index
                 )
 
-                mp_image = mp.Image(
-                    image_format=mp.ImageFormat.SRGB,
-                    data=rgb_frame
-                )
+            status = (
+                "BACKGROUND: READY"
+                if background_captured
+                else "PRESS B TO CAPTURE BACKGROUND"
+            )
 
-                # Timestamp
-                timestamp_ms = max(
-                    int(
-                        (time.perf_counter() - start_time) * 1000
-                    ),
-                    previous_timestamp + 1
-                )
+            cv2.putText(
+                frame,
+                status,
+                (15, 30),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.6,
+                (0, 255, 255),
+                2
+            )
 
-                previous_timestamp = timestamp_ms
+            cv2.putText(
+                frame,
+                f"PORTALS ACTIVE: {len(portals)}",
+                (15, 60),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.6,
+                (0, 255, 255),
+                2
+            )
 
-                # Detect hands
-                results = landmarker.detect_for_video(
-                    mp_image,
-                    timestamp_ms
-                )
+            cv2.imshow("VYON - Invisibility Portal", frame)
 
-                hand_count = len(results.hand_landmarks)
+            key = cv2.waitKey(1) & 0xFF
 
-                elapsed = (
-                    time.perf_counter() - portal_start_time
-                )
+            if key == ord('b'):
+                ret, clean_frame = cap.read()
 
-                
+                if ret:
+                    clean_frame = cv2.flip(clean_frame, 1)
+                    effect.capture_background(clean_frame)
+                    background_captured = True
 
-                if hand_count > 0:
+            elif key == ord('r'):
+                effect.background = None
+                background_captured = False
+                print("Background reset. Press B to capture again.")
 
-                    for hand_index, hand in enumerate(
-                        results.hand_landmarks
-                    ):
+            elif key == ord('q'):
+                break
 
-                        # Draw hand skeleton
-                        points = draw_hand(
-                            frame,
-                            hand,
-                            hand_index
-                        )
-
-                        # Calculate palm center
-                        palm_points = [
-                            points[0],
-                            points[5],
-                            points[9],
-                            points[13],
-                            points[17]
-                        ]
-
-                        center_x = sum(
-                            p[0] for p in palm_points
-                        ) // len(palm_points)
-
-                        center_y = sum(
-                            p[1] for p in palm_points
-                        ) // len(palm_points)
-
-                        # Calculate portal radius
-                        palm_width = math.dist(
-                            points[5],
-                            points[17]
-                        )
-
-                        portal_radius = max(
-                            35,
-                            int(palm_width * 0.9)
-                        )
-
-                        # Draw cyan portal
-                        draw_portal(
-                            frame,
-                            (center_x, center_y),
-                            portal_radius,
-                            elapsed,
-                            hand_index
-                        )
-
-                    status = f"PORTALS ACTIVE: {hand_count}"
-
-                    status_color = GREEN
-
-                else:
-
-                    status = "SHOW YOUR HANDS"
-
-                    status_color = RED
-
-               
-
-                cv2.putText(
-                    frame,
-                    status,
-                    (20, 40),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.8,
-                    status_color,
-                    2,
-                    cv2.LINE_AA
-                )
-
-                cv2.putText(
-                    frame,
-                    "VYON | DUAL CYAN PORTALS",
-                    (20, frame.shape[0] - 20),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.55,
-                    CYAN,
-                    2,
-                    cv2.LINE_AA
-                )
-
-                cv2.imshow(
-                    "VYON - Dual Portal System",
-                    frame
-                )
-
-                if cv2.waitKey(1) & 0xFF == ord("q"):
-                    break
-
-    except Exception as error:
-
-        print("VYON Error:", error)
-
-    finally:
-
-        cap.release()
-        cv2.destroyAllWindows()
-
-        print("VYON stopped successfully.")
-
+    cap.release()
+    cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":
-
     start_hand_tracking()
