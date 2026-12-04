@@ -181,3 +181,4 @@ def start_gesture_recognition():
 
 if __name__ == "__main__":
     start_gesture_recognition()
+S
